@@ -1,10 +1,15 @@
 import os
 import argparse
+import sys
 
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+from prompts import system_prompt
 
+from functions.get_files_info import schema_get_files_info
+from functions.call_function import available_functions,call_function
+from config import MAX_ITERS
 
 def main():
     load_dotenv()
@@ -23,22 +28,47 @@ def main():
     print_responce(client, model, messages, args.verbose)
 
 def print_responce(client,model,messages,verbose):
-    response = client.models.generate_content(
-        model=model,
-        #contents=args.user_prompt,
-        contents=messages,
-    )        
-    if not response.usage_metadata:
-        raise RuntimeError("Gemini API response appears to be malformed")
-    if verbose:
-        print("User prompt:")
-        print("Prompt tokens:", response.usage_metadata.prompt_token_count)
-        print("Response tokens:", response.usage_metadata.candidates_token_count)
-    else:
-        print("Response:")
-        print(response.text)
+    for _ in range(MAX_ITERS):
+        response = client.models.generate_content(
+            model=model,
+            contents=messages,
+            config=types.GenerateContentConfig(tools=[available_functions],system_instruction=system_prompt)
+        )        
+        if response.candidates:
+            for can in response.candidates:
+                if can.content:
+                    messages.append(can.content)
+        if not response.usage_metadata:
+            raise RuntimeError("Gemini API response appears to be malformed")
+        if verbose:
+            print("User prompt:")
+            print("Prompt tokens:", response.usage_metadata.prompt_token_count)
+            print("Response tokens:", response.usage_metadata.candidates_token_count)
+        if not response.function_calls:
+            print("Response:")
+            print(response.text)
+            return
+        else:
+            for function_call in response.function_calls:
+                print ( f"Calling function: {function_call.name}({function_call.args})" )
+            function_results = []
+            for function_call in response.function_calls:
+                function_call_result = call_function(function_call)
+                if not function_call_result.parts:
+                    raise Exception
+                if function_call_result.parts[0].function_response is None:
+                    raise Exception
+                if function_call_result.parts[0].function_response.response is None:
+                    raise Exception
+                function_results.append(function_call_result.parts[0])
+                if verbose:
+                    print(f"-> {function_call_result.parts[0].function_response.response}")
+            messages.append(types.Content(role="user", parts=function_results))
+
+
 
 
 if __name__ == "__main__":
     main()
+
 
